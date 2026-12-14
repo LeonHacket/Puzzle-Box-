@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Puzzle Box</title>
+<meta name="claude:search" content="Offline chess puzzle trainer. Tap pieces to solve tactics puzzles in the Lichess puzzle format, with hints, streak tracking and import of the free Lichess puzzle database CSV. Works on a phone Home Screen.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<style>
+:root{--bg:#f6f4ef;--fg:#222;--card:#fff;--l:#eeeed2;--d:#769656;--sel:#f6f669;--ok:#2e7d32;--bad:#c62828;--mut:#666;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1b1b1b;--fg:#eee;--card:#2a2a2a;--l:#b8b8a0;--d:#5a7444;--mut:#aaa;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#1b1b1b;--fg:#eee;--card:#2a2a2a;--l:#b8b8a0;--d:#5a7444;--mut:#aaa;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px -apple-system,system-ui,sans-serif;padding:12px}
+.wrap{max-width:520px;margin:auto}
+h1{font-size:20px;margin:4px 0 8px}
+#msg{min-height:24px;font-weight:600;margin:6px 0}
+#info{color:var(--mut);font-size:14px;margin-bottom:8px}
+#bd{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));width:100%;aspect-ratio:1;border-radius:6px;overflow:hidden;touch-action:manipulation}
+.sq{min-width:0;min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:calc(min(100vw - 24px,520px)/8*.8);line-height:1;position:relative;user-select:none;-webkit-user-select:none}
+.sq.l{background:var(--l)}.sq.d{background:var(--d)}
+.sq.sel{background:var(--sel)}.sq.last::before{content:"";position:absolute;inset:0;background:#f6f66966}
+.sq.hint{box-shadow:inset 0 0 0 4px #1e88e5}
+.sq.tg::after{content:"";position:absolute;width:26%;height:26%;border-radius:50%;background:#0006}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 0 1px #000}.b{color:#111;text-shadow:0 0 1px #fff8}
+.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+button,label.btn{flex:1;padding:12px;border:0;border-radius:8px;background:var(--card);color:var(--fg);font:inherit;font-weight:600;text-align:center;cursor:pointer;min-width:90px}
+button.pri{background:var(--d);color:#fff}
+.imp{background:var(--card);border-radius:8px;padding:10px;margin-top:12px;font-size:14px;color:var(--mut)}
+.imp input[type=number]{width:70px;font:inherit;padding:4px;margin:0 4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>♞ Puzzle Box</h1>
+<div id="info"></div>
+<div id="bd"></div>
+<div id="msg"></div>
+<div class="row">
+<button id="hintBtn">Hint</button>
+<button id="nextBtn" class="pri">Next puzzle</button>
+</div>
+<div class="imp">
+<b>Import Lichess puzzles</b><br>
+Rating <input id="rmin" type="number" value="1000">to<input id="rmax" type="number" value="1800"><br><br>
+<label class="btn">Choose CSV or JSON<input id="file" type="file" accept=".csv,.json,.txt" hidden></label>
+<div id="impmsg" style="margin-top:8px"></div>
+</div>
+</div>
+<script>
+const SAMPLE=[
+{id:'s1',fen:'6k1/5ppp/8/8/8/8/5PPP/R5K1 b - - 0 1',moves:'g8h8 a1a8',rating:400,themes:'backRankMate mateIn1'},
+{id:'s2',fen:'rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2',moves:'g2g4 d8h4',rating:300,themes:'mate mateIn1'},
+{id:'s3',fen:'r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3',moves:'g8f6 h5f7',rating:350,themes:'mate mateIn1'}
+];
+const G={w:{p:'♟',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'}};
+let pool=SAMPLE,cur,g,mi,color,sel=null,last=[],hint=null,busy=false,failed=false,st={solved:0,streak:0,best:0};
+const $=id=>document.getElementById(id);
+try{const s=JSON.parse(localStorage.getItem('pb_stats'));if(s)st=s}catch(e){}
+try{const p=JSON.parse(localStorage.getItem('pb_pool'));if(p&&p.length)pool=p}catch(e){}
+function save(){try{localStorage.setItem('pb_stats',JSON.stringify(st))}catch(e){}}
+function info(){$('info').textContent=`Solved ${st.solved} · Streak ${st.streak} · Best ${st.best}`+(cur?` · Rating ${cur.rating} · ${cur.themes.split(' ').slice(0,3).join(', ')}`:'')}
+function render(){
+ const bd=$('bd');bd.innerHTML='';const flip=color==='b';
+ const tg=sel?g.moves({square:sel,verbose:true}).map(m=>m.to):[];
+ for(let r=0;r<8;r++)for(let f=0;f<8;f++){
+  const rank=flip?r:7-r,file=flip?7-f:f,sq='abcdefgh'[file]+(rank+1);
+  const d=document.createElement('div');
+  d.className='sq '+((rank+file)%2?'l':'d')+(sq===sel?' sel':'')+(last.includes(sq)?' last':'')+(tg.includes(sq)?' tg':'')+(sq===hint?' hint':'');
+  const p=g.get(sq);
+  if(p){const s=document.createElement('span');s.className=p.color;s.textContent=G.w[p.type]+'\uFE0E';d.appendChild(s)}
+  d.onclick=()=>tap(sq);bd.appendChild(d);
+ }
+}
+function load(p){
+ cur=p;g=new Chess(p.fen);mi=0;sel=null;hint=null;failed=false;last=[];busy=true;
+ color=g.turn()==='w'?'b':'w';
+ $('msg').textContent='';render();info();
+ setTimeout(()=>{play(p.moves.split(' ')[0]);mi=1;busy=false;
+  $('msg').textContent=(color==='w'?'White':'Black')+' to move — find the best move';render()},600);
+}
+function play(u){const m=g.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});last=[u.slice(0,2),u.slice(2,4)];return m}
+function tap(sq){
+ if(busy||!g)return;
+ const p=g.get(sq);
+ if(sel&&sel!==sq){
+  const mv=g.moves({square:sel,verbose:true}).find(m=>m.to===sq);
+  if(mv){attempt(mv);return}
+ }
+ sel=(p&&p.color===color&&sel!==sq)?sq:null;hint=null;render();
+}
+function attempt(mv){
+ const moves=cur.moves.split(' ');const exp=moves[mi];
+ const u=mv.from+mv.to+(mv.promotion?'q':'');
+ const expU=exp.length===5?exp:exp;
+ const m=g.move({from:mv.from,to:mv.to,promotion:'q'});
+ sel=null;hint=null;last=[mv.from,mv.to];
+ if(u===expU||(exp.length===5&&mv.from+mv.to===exp.slice(0,4))||g.in_checkmate()){
+  mi++;
+  if(mi>=moves.length||g.in_checkmate()){solved();return}
+  $('msg').textContent='✓ Correct';render();busy=true;
+  setTimeout(()=>{play(moves[mi]);mi++;busy=false;$('msg').textContent='Your move';render()},450);
+ }else{
+  g.undo();last=[];failed=true;st.streak=0;save();info();
+  $('msg').style.color='var(--bad)';$('msg').textContent='✗ Not it — try again';render();
+  setTimeout(()=>{$('msg').style.color=''},1200);
+ }
+}
+function solved(){
+ render();$('msg').style.color='var(--ok)';$('msg').textContent='✓ Puzzle solved!';
+ if(!failed){st.solved++;st.streak++;st.best=Math.max(st.best,st.streak)}
+ save();info();busy=true;
+}
+function next(){$('msg').style.color='';load(pool[Math.floor(Math.random()*pool.length)])}
+$('nextBtn').onclick=next;
+$('hintBtn').onclick=()=>{if(busy||!cur)return;const e=cur.moves.split(' ')[mi];if(e){hint=e.slice(0,2);failed=true;render()}};
+$('file').onchange=e=>{
+ const f=e.target.files[0];if(!f)return;
+ const rd=new FileReader();
+ rd.onload=()=>{
+  try{
+   const lo=+$('rmin').value,hi=+$('rmax').value;let out=[];const t=rd.result;
+   if(f.name.endsWith('.json')){out=JSON.parse(t)}
+   else{for(const ln of t.split(/\r?\n/)){
+    const c=ln.split(',');if(c.length<8||c[0]==='PuzzleId')continue;
+    const r=+c[3];if(r>=lo&&r<=hi)out.push({id:c[0],fen:c[1],moves:c[2],rating:r,themes:c[7]})}}
+   out=out.filter(p=>p.fen&&p.moves);
+   if(out.length>5000){out.sort(()=>Math.random()-.5);out=out.slice(0,5000)}
+   if(!out.length){$('impmsg').textContent='No puzzles found in that rating range.';return}
+   pool=out;try{localStorage.setItem('pb_pool',JSON.stringify(out))}catch(e){$('impmsg').textContent='Loaded, but too big to keep offline.';}
+   if(!$('impmsg').textContent)$('impmsg').textContent=`Loaded ${out.length} puzzles.`;
+   next();
+  }catch(err){$('impmsg').textContent='Could not read that file.'}
+ };
+ rd.readAsText(f);
+};
+next();
+</script>
+</body>
+</html>
